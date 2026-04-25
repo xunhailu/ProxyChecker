@@ -1,0 +1,4 @@
+httpx[socks]
+dnspython
+python-dotenv
+rich

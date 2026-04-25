@@ -1,0 +1,8 @@
+# Your proxy list — keep private
+proxies.txt
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store

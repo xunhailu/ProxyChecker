@@ -1,0 +1,105 @@
+PROXY INTELLIGENCE & RANKING ENGINE
+Instructions for Use
+════════════════════════════════════════════════════════════════
+
+
+WHAT IT DOES
+────────────
+This tool takes a list of proxies, checks each one against 10+
+intelligence sources (blacklists, fraud databases, geo lookups),
+and ranks them from cleanest to dirtiest. It tells you which
+proxy is safest to use and why.
+
+
+REQUIREMENTS (first time only)
+────────────────────────────────
+Make sure you have Python 3 and the required packages installed.
+Run this once in Terminal:
+
+    pip3 install httpx[socks] dnspython python-dotenv rich
+
+
+HOW TO ADD YOUR PROXIES
+────────────────────────
+Open the file called proxies.txt (in this folder) and paste your
+proxies in, one per line. The tool supports all common formats:
+
+    host:port
+    host:port:username:password
+    username:password@host:port
+    http://username:password@host:port
+    socks5://username:password@host:port
+
+Lines starting with # are treated as comments and ignored.
+Save the file when done.
+
+
+HOW TO RUN IT
+─────────────
+Open Terminal, then run:
+
+    cd /Users/x703/Desktop/ProxyChecker && python3 checker.py
+
+The tool will check all proxies and display results when done.
+Depending on how many proxies you have, this may take a minute.
+
+
+READING THE RESULTS
+────────────────────
+LEADERBOARD  — shown first. A quick summary of all alive proxies
+               ranked by score. Higher score = cleaner proxy.
+
+Each proxy then gets a full report with two columns:
+
+  Left column   Connectivity details — exit IP, latency,
+                anonymity level, and geo location from
+                3 independent sources.
+
+  Right column  Intelligence data — ProxyCheck, IPQualityScore,
+                Scamalytics, and AbuseIPDB results.
+
+  Bottom        Blacklist checks across 12 databases.
+
+
+UNDERSTANDING THE SCORE (0–100)
+────────────────────────────────
+  90–100   Excellent. Clean across all sources. Safe to use.
+  75–89    Good. Minor flags or slightly elevated fraud score.
+  50–74    Caution. Some blacklist hits or fraud signals.
+  Below 50 Poor. Significant flags — avoid if possible.
+
+Penalties are applied for:
+  - Each DNS blacklist hit        (-8 points each)
+  - High Scamalytics score        (-10 to -20 points)
+  - External blacklist flag       (-30 points)
+  - High IPQS fraud score         (-10 to -20 points)
+  - High AbuseIPDB confidence     (-10 points)
+  - Transparent anonymity         (-15 points)
+  - High latency (over 1000ms)    (-5 points)
+
+
+ANONYMITY LEVELS
+─────────────────
+  Elite        Best. Target site cannot detect a proxy is in use.
+  Anonymous    Proxy detected but your real IP is hidden.
+  Transparent  Worst. Your real IP may be visible to the target.
+
+
+BLACKLIST STATUS
+─────────────────
+  CLEAN        Not listed on this blacklist.
+  BLACKLISTED  Listed — this IP has been flagged for spam or abuse.
+  ERROR        Could not reach this blacklist to check.
+
+
+API KEYS
+─────────
+All API keys are stored in the .env file in this folder.
+Do not share that file with anyone.
+
+
+BEST PROXY
+───────────
+The top-ranked proxy (Rank #1) is shown at the very bottom of
+the output under the heading "BEST PROXY TO USE" along with its
+full report so you can review it without scrolling.
