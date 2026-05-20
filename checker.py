@@ -67,9 +67,13 @@ PROXY_LEAK_HEADERS = {
 class Geo:
     country: str = "N/A"
     country_code: str = "N/A"
+    continent: str = "N/A"
+    continent_code: str = "N/A"
     region: str = "N/A"
+    region_code: str = "N/A"
     city: str = "N/A"
     postal: str = "N/A"
+    metro_code: str = "N/A"
     lat: float = 0.0
     lon: float = 0.0
     timezone: str = "N/A"
@@ -427,9 +431,13 @@ async def _keycdn_curl(ip: str) -> Geo:
     return Geo(
         country=d.get("country_name", "N/A"),
         country_code=d.get("country_code", "N/A"),
+        continent=d.get("continent_name", "N/A"),
+        continent_code=d.get("continent_code", "N/A"),
         region=d.get("region_name", "N/A"),
+        region_code=d.get("region_code", "N/A"),
         city=d.get("city", "N/A"),
         postal=d.get("postal_code", "N/A"),
+        metro_code=str(d.get("metro_code", "N/A")),
         lat=float(d.get("latitude", 0) or 0),
         lon=float(d.get("longitude", 0) or 0),
         timezone=d.get("timezone", "N/A"),
@@ -466,7 +474,7 @@ async def geo_ipapi(ip: str, client: httpx.AsyncClient) -> Geo:
         try:
             r = await client.get(
                 f"http://ip-api.com/json/{ip}",
-                params={"fields": "status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query"},
+                params={"fields": "status,country,countryCode,regionName,region,city,zip,lat,lon,timezone,isp,org,as,query"},
             )
             d = r.json()
             if d.get("status") != "success":
@@ -475,6 +483,7 @@ async def geo_ipapi(ip: str, client: httpx.AsyncClient) -> Geo:
                 country=d.get("country", "N/A"),
                 country_code=d.get("countryCode", "N/A"),
                 region=d.get("regionName", "N/A"),
+                region_code=d.get("region", "N/A"),
                 city=d.get("city", "N/A"),
                 postal=d.get("zip", "N/A"),
                 lat=float(d.get("lat", 0) or 0),
@@ -926,8 +935,20 @@ def display_result(p: ProxyResult):
     L.append(kv("Verdict", f"[{vc}]{p.geo_verdict}[/{vc}]"))
     L.append("")
     for label, g in [("KeyCDN", p.geo_keycdn), ("ip-api.com", p.geo_ipapi), ("IPinfo", p.geo_ipinfo)]:
-        loc = f"{g.city}, {g.region}, {g.country_code}" if g.city != "N/A" else "N/A"
-        L.append(f"  [dim]{label:<12}[/dim]{loc}")
+        region_str = f"{g.region} ({g.region_code})" if g.region_code not in ("N/A", "") else g.region
+        country_str = f"{g.country} ({g.country_code})" if g.country_code not in ("N/A", "") else g.country
+        if g.city != "N/A":
+            L.append(f"  [dim]{label:<12}[/dim]{g.city}, {region_str}")
+            L.append(f"  [dim]{'':12}[/dim]{country_str}")
+            if g.continent != "N/A":
+                cont_str = f"{g.continent} ({g.continent_code})" if g.continent_code != "N/A" else g.continent
+                L.append(f"  [dim]{'Continent':<12}[/dim][dim]{cont_str}[/dim]")
+            if g.postal != "N/A":
+                L.append(f"  [dim]{'Postal':<12}[/dim][dim]{g.postal}[/dim]")
+            if g.metro_code not in ("N/A", "None"):
+                L.append(f"  [dim]{'Metro':<12}[/dim][dim]{g.metro_code}[/dim]")
+        else:
+            L.append(f"  [dim]{label:<12}[/dim]N/A")
         L.append(f"  [dim]{'ISP':<12}[/dim][dim]{g.isp}[/dim]")
         L.append(f"  [dim]{'ASN':<12}[/dim][dim]{g.asn}[/dim]")
         L.append("")
