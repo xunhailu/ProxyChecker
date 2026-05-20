@@ -621,10 +621,12 @@ async def check_scamalytics(ip: str) -> Dict:
             stderr=asyncio.subprocess.DEVNULL,
         )
         stdout, _ = await proc.communicate()
+        if not stdout:
+            return {"_error": f"no response from {api_node}"}
         resp = _json.loads(stdout)
         sc = resp.get("scamalytics", {})
         if not sc:
-            return {}
+            return {"_error": "empty scamalytics key in response"}
         if sc.get("status") == "error":
             return {"_error": sc.get("error", "unknown error")}
         proxy_flags = sc.get("scamalytics_proxy", {})
@@ -641,8 +643,8 @@ async def check_scamalytics(ip: str) -> Dict:
             "is_blacklisted_external": sc.get("is_blacklisted_external", False),
             "external_datasources": sc.get("external_datasources", {}),
         }
-    except Exception:
-        return {}
+    except Exception as e:
+        return {"_error": f"parse error: {str(e)[:60]}"}
 
 
 async def check_abuseipdb(ip: str, client: httpx.AsyncClient) -> Dict:
@@ -1193,9 +1195,11 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         blacklists["AbuseIPDB"] = "BLACKLISTED" if p.abuseipdb.get("blacklisted") else "CLEAN"
     if p.ipqs:
         blacklists["IPQS"] = "BLACKLISTED" if int(p.ipqs.get("fraud_score", 0)) > 75 else "CLEAN"
-    if p.scamalytics and p.scamalytics.get("_error"):
+    if p.scamalytics.get("_error"):
         blacklists["Scamalytics"] = f"ERROR ({p.scamalytics['_error']})"
-    elif p.scamalytics and not p.scamalytics.get("_skip"):
+    elif p.scamalytics.get("_skip"):
+        blacklists["Scamalytics"] = "PENDING (no key)"
+    elif p.scamalytics:
         sc_val = p.scamalytics.get("score")
         sc_ext = p.scamalytics.get("is_blacklisted_external", False)
         if sc_ext:
