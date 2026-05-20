@@ -37,7 +37,7 @@ SCAMALYTICS_KEY      = os.getenv("SCAMALYTICS_API_KEY", "")
 SCAMALYTICS_USERNAME = os.getenv("SCAMALYTICS_USERNAME", "")
 
 TIMEOUT          = 15
-PROXY_TIMEOUT    = 10
+PROXY_TIMEOUT    = 20
 SKIP_VIRUSTOTAL  = True
 BATCH_SIZE       = 10
 
@@ -121,6 +121,7 @@ class ProxyResult:
 
     score: float = 0.0
     rank: int = 0
+    exit_ip_probed: bool = False
 
 
 # ── Proxy Parser ───────────────────────────────────────────────────────────────
@@ -196,7 +197,10 @@ async def resolve_host(host: str) -> Tuple[str, str]:
         if addr.version == 4:
             ipv4 = str(addr)
             try:
-                res = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET6))
+                res = await asyncio.wait_for(
+                    loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET6)),
+                    timeout=5.0,
+                )
                 if res:
                     ipv6 = res[0][4][0]
             except Exception:
@@ -205,13 +209,19 @@ async def resolve_host(host: str) -> Tuple[str, str]:
             ipv6 = str(addr)
     else:
         try:
-            res = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET))
+            res = await asyncio.wait_for(
+                loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET)),
+                timeout=5.0,
+            )
             if res:
                 ipv4 = res[0][4][0]
         except Exception:
             pass
         try:
-            res = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET6))
+            res = await asyncio.wait_for(
+                loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None, socket.AF_INET6)),
+                timeout=5.0,
+            )
             if res:
                 ipv6 = res[0][4][0]
         except Exception:
@@ -224,7 +234,10 @@ async def resolve_all_ips(host: str) -> List[Tuple[str, str]]:
     """Return every IP the gateway hostname resolves to, with family label."""
     loop = asyncio.get_event_loop()
     try:
-        res = await loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None))
+        res = await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None)),
+            timeout=5.0,
+        )
         seen: set = set()
         out: List[Tuple[str, str]] = []
         for info in res:
@@ -239,15 +252,27 @@ async def resolve_all_ips(host: str) -> List[Tuple[str, str]]:
         return []
 
 
+_IPV6_ECHO_FALLBACKS = [
+    "https://api6.ipify.org",
+    "https://ipv6.icanhazip.com",
+    "https://ifconfig.co/ip",
+    "https://ipv6.ifconfig.me/ip",
+]
+
+
 async def probe_exit_ipv6(proxy_url: str) -> str:
-    """Connect through proxy to ifconfig.co — returns IPv6 exit address if available."""
+    """Connect through proxy and try multiple endpoints — returns IPv6 exit address if available."""
     try:
-        async with httpx.AsyncClient(proxy=proxy_url, timeout=PROXY_TIMEOUT, verify=False) as c:
-            r = await c.get("https://ifconfig.co/ip")
-            ip = r.text.strip()
-            addr = ipaddress.ip_address(ip)
-            if addr.version == 6 and not ip.startswith("::ffff:"):
-                return ip
+        async with httpx.AsyncClient(proxy=proxy_url, timeout=5.0, verify=False) as c:
+            for url in _IPV6_ECHO_FALLBACKS:
+                try:
+                    r = await c.get(url, timeout=5.0)
+                    ip = r.text.strip()
+                    addr = ipaddress.ip_address(ip)
+                    if addr.version == 6 and not ip.startswith("::ffff:"):
+                        return ip
+                except Exception:
+                    continue
     except Exception:
         pass
     return "N/A"
@@ -255,7 +280,10 @@ async def probe_exit_ipv6(proxy_url: str) -> str:
 
 async def reverse_dns(ip: str) -> str:
     try:
-        result = await asyncio.get_event_loop().run_in_executor(None, lambda: socket.gethostbyaddr(ip))
+        result = await asyncio.wait_for(
+            asyncio.get_event_loop().run_in_executor(None, lambda: socket.gethostbyaddr(ip)),
+            timeout=5.0,
+        )
         return result[0]
     except Exception:
         return "N/A"
@@ -287,32 +315,62 @@ async def tcp_connect(host: str, port: int) -> Tuple[bool, float]:
         return False, 0.0
 
 
+_IP_ECHO_FALLBACKS = [
+    # Plain HTTP first — these work through basic HTTP proxies without CONNECT tunneling
+    ("http://api.ipify.org?format=json", "json"),
+    ("http://checkip.amazonaws.com", "text"),
+    ("http://icanhazip.com", "text"),
+    # HTTPS fallbacks for proxies that do support CONNECT
+    ("https://api.ipify.org?format=json", "json"),
+    ("https://api4.ipify.org?format=json", "json"),
+    ("https://checkip.amazonaws.com", "text"),
+    ("https://icanhazip.com", "text"),
+    ("https://ifconfig.me/ip", "text"),
+]
+
+
 async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float, str, str]:
     """Single call through proxy — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity)."""
+    import json as _json
     start = time.monotonic()
     try:
         async with httpx.AsyncClient(proxy=proxy_url, timeout=PROXY_TIMEOUT, verify=False) as c:
-            r = await c.get("http://httpbin.org/get")
-            ms = (time.monotonic() - start) * 1000
-            bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
+            # Try httpbin first — gives us headers for anonymity detection
+            try:
+                r = await c.get("http://httpbin.org/get")
+                ms = (time.monotonic() - start) * 1000
+                bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
+                if r.status_code < 400:
+                    data = r.json()
+                    headers = {k.lower(): v for k, v in data.get("headers", {}).items()}
+                    origin = data.get("origin", "")
+                    exit_ip = origin.split(",")[0].strip()
+                    if exit_ip:
+                        all_text = str(headers) + origin
+                        if real_ip and real_ip in all_text:
+                            anonymity = "Transparent"
+                        elif any(h in headers for h in PROXY_LEAK_HEADERS):
+                            anonymity = "Anonymous"
+                        else:
+                            anonymity = "Elite"
+                        return True, round(ms, 1), round(bw, 2), exit_ip, anonymity
+            except Exception:
+                pass
 
-            if r.status_code >= 400:
-                return False, round(ms, 1), round(bw, 2), "", "N/A"
+            # httpbin failed — fall back to simple IP echo endpoints
+            for url, fmt in _IP_ECHO_FALLBACKS:
+                try:
+                    r = await c.get(url, timeout=5.0)
+                    ms = (time.monotonic() - start) * 1000
+                    bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
+                    text = r.text.strip()
+                    exit_ip = _json.loads(text).get("ip", "") if fmt == "json" else text
+                    ipaddress.ip_address(exit_ip)
+                    return True, round(ms, 1), round(bw, 2), exit_ip, "Elite"
+                except Exception:
+                    continue
 
-            data = r.json()
-            headers = {k.lower(): v for k, v in data.get("headers", {}).items()}
-            origin = data.get("origin", "")
-            exit_ip = origin.split(",")[0].strip()
-
-            all_text = str(headers) + origin
-            if real_ip and real_ip in all_text:
-                anonymity = "Transparent"
-            elif any(h in headers for h in PROXY_LEAK_HEADERS):
-                anonymity = "Anonymous"
-            else:
-                anonymity = "Elite"
-
-            return True, round(ms, 1), round(bw, 2), exit_ip, anonymity
+            return False, 0.0, 0.0, "", "N/A"
     except Exception:
         return False, 0.0, 0.0, "", "N/A"
 
@@ -395,30 +453,39 @@ async def geo_keycdn(ip: str) -> Geo:
         return Geo()
 
 
+_ipapi_sem: Optional[asyncio.Semaphore] = None
+
+
 async def geo_ipapi(ip: str, client: httpx.AsyncClient) -> Geo:
-    try:
-        r = await client.get(
-            f"http://ip-api.com/json/{ip}",
-            params={"fields": "status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query"},
-        )
-        d = r.json()
-        if d.get("status") != "success":
+    global _ipapi_sem
+    if _ipapi_sem is None:
+        # ip-api.com free tier: 45 req/min — limit concurrency so batches don't blow the cap
+        _ipapi_sem = asyncio.Semaphore(3)
+    async with _ipapi_sem:
+        await asyncio.sleep(0.3)  # gentle throttle — held inside semaphore so it spaces requests
+        try:
+            r = await client.get(
+                f"http://ip-api.com/json/{ip}",
+                params={"fields": "status,country,countryCode,regionName,city,zip,lat,lon,timezone,isp,org,as,query"},
+            )
+            d = r.json()
+            if d.get("status") != "success":
+                return Geo()
+            return Geo(
+                country=d.get("country", "N/A"),
+                country_code=d.get("countryCode", "N/A"),
+                region=d.get("regionName", "N/A"),
+                city=d.get("city", "N/A"),
+                postal=d.get("zip", "N/A"),
+                lat=float(d.get("lat", 0) or 0),
+                lon=float(d.get("lon", 0) or 0),
+                timezone=d.get("timezone", "N/A"),
+                isp=d.get("isp", "N/A"),
+                asn=(d.get("as") or "N/A").split()[0],
+                org=d.get("org", "N/A"),
+            )
+        except Exception:
             return Geo()
-        return Geo(
-            country=d.get("country", "N/A"),
-            country_code=d.get("countryCode", "N/A"),
-            region=d.get("regionName", "N/A"),
-            city=d.get("city", "N/A"),
-            postal=d.get("zip", "N/A"),
-            lat=float(d.get("lat", 0) or 0),
-            lon=float(d.get("lon", 0) or 0),
-            timezone=d.get("timezone", "N/A"),
-            isp=d.get("isp", "N/A"),
-            asn=(d.get("as") or "N/A").split()[0],
-            org=d.get("org", "N/A"),
-        )
-    except Exception:
-        return Geo()
 
 
 async def geo_ipinfo(ip: str, client: httpx.AsyncClient) -> Geo:
@@ -537,7 +604,8 @@ async def check_scamalytics(ip: str) -> Dict:
         return {"_skip": True}
     try:
         import json as _json
-        url = f"https://api11.scamalytics.com/v3/{SCAMALYTICS_USERNAME}/?key={SCAMALYTICS_KEY}&ip={ip}"
+        api_node = os.getenv("SCAMALYTICS_API_NODE", "api11")
+        url = f"https://{api_node}.scamalytics.com/v3/{SCAMALYTICS_USERNAME}/?key={SCAMALYTICS_KEY}&ip={ip}"
         proc = await asyncio.create_subprocess_exec(
             "curl", "-s", "--max-time", "12", url,
             stdout=asyncio.subprocess.PIPE,
@@ -548,6 +616,8 @@ async def check_scamalytics(ip: str) -> Dict:
         sc = resp.get("scamalytics", {})
         if not sc:
             return {}
+        if sc.get("status") == "error":
+            return {"_error": sc.get("error", "unknown error")}
         proxy_flags = sc.get("scamalytics_proxy", {})
         return {
             "score": sc.get("scamalytics_score", "N/A"),
@@ -627,8 +697,9 @@ def reverse_ip(ip: str) -> str:
 async def dns_blacklist_check(ip: str, name: str, zone: str) -> Tuple[str, str]:
     try:
         query = f"{reverse_ip(ip)}.{zone}"
-        await asyncio.get_event_loop().run_in_executor(
-            None, lambda: dns.resolver.resolve(query, "A")
+        await asyncio.wait_for(
+            asyncio.get_event_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
+            timeout=8.0,
         )
         return name, "BLACKLISTED"
     except dns.resolver.NXDOMAIN:
@@ -642,8 +713,9 @@ async def check_honeypot(ip: str) -> Tuple[str, str]:
         return "Project Honey Pot", "NO KEY"
     try:
         query = f"{HONEYPOT_KEY}.{reverse_ip(ip)}.dnsbl.httpbl.org"
-        result = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: dns.resolver.resolve(query, "A")
+        result = await asyncio.wait_for(
+            asyncio.get_event_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
+            timeout=8.0,
         )
         parts = str(result[0]).split(".")
         if len(parts) == 4 and parts[0] == "127":
@@ -689,6 +761,18 @@ def score_proxy(p: ProxyResult) -> float:
             pass
     if sc_data.get("is_blacklisted_external"):
         score -= 30
+
+    # ProxyCheck risk score
+    pc_risk = p.proxycheck.get("risk_score")
+    if pc_risk is not None:
+        try:
+            pc_int = int(pc_risk)
+            if pc_int > 75:
+                score -= 20
+            elif pc_int > 50:
+                score -= 10
+        except Exception:
+            pass
 
     # IPQS fraud score
     iq_fraud = p.ipqs.get("fraud_score")
@@ -887,7 +971,10 @@ def display_result(p: ProxyResult):
         R.append(kv("ASN",          str(iq.get("asn", "N/A"))))
 
     scam = p.scamalytics
-    if scam and not scam.get("_skip"):
+    if scam and scam.get("_error"):
+        R.append(sec("SCAMALYTICS"))
+        R.append(kv("Status", f"[red]{scam['_error']}[/red]"))
+    elif scam and not scam.get("_skip"):
         sc_score = scam.get("score", "N/A")
         try:
             sc_col = "green" if int(sc_score) < 40 else "yellow" if int(sc_score) < 75 else "red"
@@ -1006,6 +1093,11 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
     if discovered_ip:
         exit_ip = discovered_ip
         p.ipv4 = exit_ip
+        p.exit_ip_probed = True
+    else:
+        # Could not probe through the proxy — exit_ip is the gateway/entry IP,
+        # not the actual residential exit. Geo results will be for the gateway.
+        p.exit_ip_probed = False
     p.ipv6 = exit_ipv6
 
     p.rdns = await reverse_dns(exit_ip)
@@ -1063,6 +1155,9 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
     p.geo_verdict, p.geo_consistent = check_geo_consensus([
         p.geo_keycdn, p.geo_ipapi, p.geo_ipinfo, p.geo_proxycheck, p.geo_ipqs
     ])
+    if not p.exit_ip_probed:
+        p.geo_verdict = "UNVERIFIED — showing gateway IP (proxy blocked HTTP probe)"
+        p.geo_consistent = False
 
 
     blacklists: Dict[str, str] = {}
@@ -1077,7 +1172,9 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         blacklists["AbuseIPDB"] = "BLACKLISTED" if p.abuseipdb.get("blacklisted") else "CLEAN"
     if p.ipqs:
         blacklists["IPQS"] = "BLACKLISTED" if int(p.ipqs.get("fraud_score", 0)) > 75 else "CLEAN"
-    if p.scamalytics and not p.scamalytics.get("_skip"):
+    if p.scamalytics and p.scamalytics.get("_error"):
+        blacklists["Scamalytics"] = f"ERROR ({p.scamalytics['_error']})"
+    elif p.scamalytics and not p.scamalytics.get("_skip"):
         sc_val = p.scamalytics.get("score")
         sc_ext = p.scamalytics.get("is_blacklisted_external", False)
         if sc_ext:
