@@ -1,4 +1,5 @@
-# Your proxy list — keep private
+# Secrets — never commit
+.env
 proxies.txt
 
 # Python

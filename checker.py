@@ -1118,9 +1118,10 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         p.ipv4 = exit_ip
         p.exit_ip_probed = True
     else:
-        # Could not probe through the proxy — exit_ip is the gateway/entry IP,
-        # not the actual residential exit. Geo results will be for the gateway.
         p.exit_ip_probed = False
+        p.ipv6 = exit_ipv6
+        p.geo_verdict = "SKIPPED — exit IP unknown (proxy blocked HTTP probe)"
+        return p
     p.ipv6 = exit_ipv6
 
     p.rdns = await reverse_dns(exit_ip)
