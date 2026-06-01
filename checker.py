@@ -13,6 +13,7 @@ import socket
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import dns.resolver
 import httpx
@@ -1088,7 +1089,12 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         resolved_gateway_ips=gateway_ips,
     )
 
-    auth = f"{proxy_info['username']}:{proxy_info['password']}@" if proxy_info["has_auth"] else ""
+    if proxy_info["has_auth"]:
+        u = quote(proxy_info["username"], safe="")
+        pw = quote(proxy_info["password"], safe="")
+        auth = f"{u}:{pw}@"
+    else:
+        auth = ""
     proxy_url = f"{proxy_info['protocol']}://{auth}{host}:{proxy_info['port']}"
 
     try:
