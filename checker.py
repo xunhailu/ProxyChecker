@@ -127,6 +127,7 @@ class ProxyResult:
     score: float = 0.0
     rank: int = 0
     exit_ip_probed: bool = False
+    probe_error: str = ""
 
 
 # ── Proxy Parser ───────────────────────────────────────────────────────────────
@@ -334,10 +335,11 @@ _IP_ECHO_FALLBACKS = [
 ]
 
 
-async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float, str, str]:
-    """Single call through proxy — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity)."""
+async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float, str, str, str]:
+    """Single call through proxy — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity, error)."""
     import json as _json
     start = time.monotonic()
+    errors: List[str] = []
     try:
         async with httpx.AsyncClient(proxy=proxy_url, timeout=PROXY_TIMEOUT, verify=False) as c:
             # Try httpbin first — gives us headers for anonymity detection
@@ -358,9 +360,11 @@ async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float,
                             anonymity = "Anonymous"
                         else:
                             anonymity = "Elite"
-                        return True, round(ms, 1), round(bw, 2), exit_ip, anonymity
-            except Exception:
-                pass
+                        return True, round(ms, 1), round(bw, 2), exit_ip, anonymity, ""
+                else:
+                    errors.append(f"httpbin HTTP {r.status_code}")
+            except Exception as e:
+                errors.append(f"httpbin: {type(e).__name__}: {str(e)[:80]}")
 
             # httpbin failed — fall back to simple IP echo endpoints
             for url, fmt in _IP_ECHO_FALLBACKS:
@@ -371,13 +375,14 @@ async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float,
                     text = r.text.strip()
                     exit_ip = _json.loads(text).get("ip", "") if fmt == "json" else text
                     ipaddress.ip_address(exit_ip)
-                    return True, round(ms, 1), round(bw, 2), exit_ip, "Elite"
-                except Exception:
+                    return True, round(ms, 1), round(bw, 2), exit_ip, "Elite", ""
+                except Exception as e:
+                    errors.append(f"{url.split('/')[2]}: {type(e).__name__}: {str(e)[:60]}")
                     continue
 
-            return False, 0.0, 0.0, "", "N/A"
-    except Exception:
-        return False, 0.0, 0.0, "", "N/A"
+            return False, 0.0, 0.0, "", "N/A", " | ".join(errors[-3:])
+    except Exception as e:
+        return False, 0.0, 0.0, "", "N/A", f"connect: {type(e).__name__}: {str(e)[:100]}"
 
 
 # ── Ping ───────────────────────────────────────────────────────────────────────
@@ -1029,6 +1034,10 @@ def display_result(p: ProxyResult):
         R.append(kv("Usage",       ab.get("usage_type", "N/A")))
         R.append(kv("ISP",         ab.get("isp", "N/A")))
 
+    if p.probe_error:
+        R.append(sec("PROBE FAILURE"))
+        R.append(kv("Reason", f"[red]{p.probe_error}[/red]"))
+
     vt = p.virustotal
     if vt:
         vt_mc = "green" if int(vt.get("malicious", 0)) == 0 else "red"
@@ -1112,7 +1121,7 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         return p
 
     exit_ip = ipv4
-    (_, http_ms, bw, discovered_ip, anonymity), exit_ipv6 = await asyncio.gather(
+    (_, http_ms, bw, discovered_ip, anonymity, probe_err), exit_ipv6 = await asyncio.gather(
         probe_proxy(proxy_url, real_ip),
         probe_exit_ipv6(proxy_url),
     )
@@ -1126,6 +1135,7 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
     else:
         p.exit_ip_probed = False
         p.ipv6 = exit_ipv6
+        p.probe_error = probe_err
         p.geo_verdict = "SKIPPED — exit IP unknown (proxy blocked HTTP probe)"
         return p
     p.ipv6 = exit_ipv6
