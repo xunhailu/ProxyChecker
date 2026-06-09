@@ -324,7 +324,10 @@ async def tcp_connect(host: str, port: int) -> Tuple[bool, float]:
 
 
 _IP_ECHO_FALLBACKS = [
-    # HTTPS first — residential proxies use CONNECT tunneling, not plain HTTP proxy mode
+    # Cloudflare trace — trusted CDN, almost never blocked by proxy providers
+    ("https://www.cloudflare.com/cdn-cgi/trace", "cf-trace"),
+    ("https://1.1.1.1/cdn-cgi/trace", "cf-trace"),
+    # Standard HTTPS IP echo services
     ("https://api.ipify.org?format=json", "json"),
     ("https://api4.ipify.org?format=json", "json"),
     ("https://checkip.amazonaws.com", "text"),
@@ -332,7 +335,8 @@ _IP_ECHO_FALLBACKS = [
     ("https://ifconfig.me/ip", "text"),
     ("https://ipecho.net/plain", "text"),
     ("https://ip.seeip.org", "text"),
-    # Plain HTTP last — only works if proxy supports legacy HTTP proxy mode
+    ("https://api.my-ip.io/ip", "text"),
+    # Plain HTTP last
     ("http://api.ipify.org?format=json", "json"),
     ("http://checkip.amazonaws.com", "text"),
     ("http://icanhazip.com", "text"),
@@ -376,7 +380,12 @@ async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float,
                     ms = (time.monotonic() - start) * 1000
                     bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
                     text = r.text.strip()
-                    exit_ip = _json.loads(text).get("ip", "") if fmt == "json" else text
+                    if fmt == "json":
+                        exit_ip = _json.loads(text).get("ip", "")
+                    elif fmt == "cf-trace":
+                        exit_ip = next((l.split("=", 1)[1] for l in text.splitlines() if l.startswith("ip=")), "")
+                    else:
+                        exit_ip = text
                     ipaddress.ip_address(exit_ip)
                     return True, round(ms, 1), round(bw, 2), exit_ip, "Elite", ""
                 except Exception as e:
