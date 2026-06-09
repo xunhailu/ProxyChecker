@@ -7,6 +7,7 @@ Usage: python checker.py
 
 import asyncio
 import ipaddress
+import json as _json
 import os
 import re
 import socket
@@ -18,7 +19,8 @@ from urllib.parse import quote
 import dns.resolver
 import httpx
 from dotenv import load_dotenv
-from rich.console import Console, Group
+from rich import box as _box
+from rich.console import Console
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.rule import Rule
@@ -337,7 +339,6 @@ _IP_ECHO_FALLBACKS = [
 
 async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float, str, str, str]:
     """Single call through proxy — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity, error)."""
-    import json as _json
     start = time.monotonic()
     errors: List[str] = []
     try:
@@ -417,7 +418,6 @@ async def ping_ip(ip: str) -> Dict:
 # ── Geo Checkers ───────────────────────────────────────────────────────────────
 
 async def _keycdn_curl(ip: str) -> Geo:
-    import json as _json
     proc = await asyncio.create_subprocess_exec(
         "curl", "-s", "--max-time", "10",
         "-H", "User-Agent: keycdn-tools:https://github.com/ifeweb3",
@@ -508,9 +508,10 @@ async def geo_ipinfo(ip: str, client: httpx.AsyncClient) -> Geo:
         r = await client.get(f"https://ipinfo.io/{ip}?token={IPINFO_KEY}")
         d = r.json()
         loc = (d.get("loc") or "0,0").split(",")
+        cc = d.get("country", "N/A")
         return Geo(
-            country=d.get("country", "N/A"),
-            country_code=d.get("country", "N/A"),
+            country=cc,
+            country_code=cc,
             region=d.get("region", "N/A"),
             city=d.get("city", "N/A"),
             postal=d.get("postal", "N/A"),
@@ -618,7 +619,6 @@ async def check_scamalytics(ip: str) -> Dict:
     if not SCAMALYTICS_KEY or not SCAMALYTICS_USERNAME:
         return {"_skip": True}
     try:
-        import json as _json
         api_node = os.getenv("SCAMALYTICS_API_NODE", "api11")
         url = f"https://{api_node}.scamalytics.com/v3/{SCAMALYTICS_USERNAME}/?key={SCAMALYTICS_KEY}&ip={ip}"
         proc = await asyncio.create_subprocess_exec(
@@ -851,7 +851,6 @@ def bl_tag(status: str) -> str:
 def display_summary_table(alive: List[ProxyResult]):
     if not alive:
         return
-    from rich import box as _box
     t = Table(box=_box.SIMPLE, show_edge=False, header_style="bold", expand=True, padding=(0, 2))
     t.add_column("#",         width=3,  justify="right", style="dim")
     t.add_column("Score",     min_width=18)
@@ -943,8 +942,8 @@ def display_result(p: ProxyResult):
     L.append(kv("Verdict", f"[{vc}]{p.geo_verdict}[/{vc}]"))
     L.append("")
     for label, g in [("KeyCDN", p.geo_keycdn), ("ip-api.com", p.geo_ipapi), ("IPinfo", p.geo_ipinfo)]:
-        region_str = f"{g.region} ({g.region_code})" if g.region_code not in ("N/A", "") else g.region
-        country_str = f"{g.country} ({g.country_code})" if g.country_code not in ("N/A", "") else g.country
+        region_str = f"{g.region} ({g.region_code})" if g.region_code not in ("N/A", "") and g.region_code != g.region else g.region
+        country_str = f"{g.country} ({g.country_code})" if g.country_code not in ("N/A", "") and g.country_code != g.country else g.country
         if g.city != "N/A":
             L.append(f"  [dim]{label:<12}[/dim]{g.city}, {region_str}")
             L.append(f"  [dim]{'':12}[/dim]{country_str}")
@@ -1137,6 +1136,7 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
         p.ipv6 = exit_ipv6
         p.probe_error = probe_err
         p.geo_verdict = "SKIPPED — exit IP unknown (proxy blocked HTTP probe)"
+        p.score = 30.0 if p.tcp_ms <= 1000 else 25.0
         return p
     p.ipv6 = exit_ipv6
 
@@ -1327,9 +1327,7 @@ async def main():
         console.print(f"\n  [bold]Proxy String:[/bold]  [bold green]{best.original}[/bold green]")
         console.print(f"  [bold]Exit IP:[/bold]       [bold green]{best.ipv4}[/bold green]")
         console.print(f"  [bold]Score:[/bold]         {best.score}/100  |  Anonymity: {best.anonymity}  |  Latency: {best.tcp_ms}ms  |  Blacklists: {best.blacklist_hits}/{best.blacklist_total}")
-        console.print()
-        console.rule("[dim]Full Report[/dim]")
-        display_result(best)
+        console.print(f"\n  [dim](Full report shown as #{best.rank} above)[/dim]")
     else:
         console.print("  [red]No alive proxies found.[/red]")
     console.print()
