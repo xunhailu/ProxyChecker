@@ -324,16 +324,18 @@ async def tcp_connect(host: str, port: int) -> Tuple[bool, float]:
 
 
 _IP_ECHO_FALLBACKS = [
-    # Plain HTTP first — these work through basic HTTP proxies without CONNECT tunneling
-    ("http://api.ipify.org?format=json", "json"),
-    ("http://checkip.amazonaws.com", "text"),
-    ("http://icanhazip.com", "text"),
-    # HTTPS fallbacks for proxies that do support CONNECT
+    # HTTPS first — residential proxies use CONNECT tunneling, not plain HTTP proxy mode
     ("https://api.ipify.org?format=json", "json"),
     ("https://api4.ipify.org?format=json", "json"),
     ("https://checkip.amazonaws.com", "text"),
     ("https://icanhazip.com", "text"),
     ("https://ifconfig.me/ip", "text"),
+    ("https://ipecho.net/plain", "text"),
+    ("https://ip.seeip.org", "text"),
+    # Plain HTTP last — only works if proxy supports legacy HTTP proxy mode
+    ("http://api.ipify.org?format=json", "json"),
+    ("http://checkip.amazonaws.com", "text"),
+    ("http://icanhazip.com", "text"),
 ]
 
 
@@ -345,7 +347,7 @@ async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float,
         async with httpx.AsyncClient(proxy=proxy_url, timeout=PROXY_TIMEOUT, verify=False) as c:
             # Try httpbin first — gives us headers for anonymity detection
             try:
-                r = await c.get("http://httpbin.org/get")
+                r = await c.get("https://httpbin.org/get")
                 ms = (time.monotonic() - start) * 1000
                 bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
                 if r.status_code < 400:
@@ -370,7 +372,7 @@ async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float,
             # httpbin failed — fall back to simple IP echo endpoints
             for url, fmt in _IP_ECHO_FALLBACKS:
                 try:
-                    r = await c.get(url, timeout=5.0)
+                    r = await c.get(url, timeout=12.0)
                     ms = (time.monotonic() - start) * 1000
                     bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
                     text = r.text.strip()
