@@ -23,7 +23,7 @@ from rich import box as _box
 from rich.console import Console
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
-from rich.rule import Rule
+
 from rich.table import Table
 from rich.text import Text
 
@@ -198,7 +198,7 @@ def is_ip_address(host: str) -> bool:
 
 async def resolve_host(host: str) -> Tuple[str, str]:
     ipv4, ipv6 = "", "N/A"
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
 
     if is_ip_address(host):
         addr = ipaddress.ip_address(host)
@@ -240,7 +240,7 @@ async def resolve_host(host: str) -> Tuple[str, str]:
 
 async def resolve_all_ips(host: str) -> List[Tuple[str, str]]:
     """Return every IP the gateway hostname resolves to, with family label."""
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     try:
         res = await asyncio.wait_for(
             loop.run_in_executor(None, lambda: socket.getaddrinfo(host, None)),
@@ -758,7 +758,7 @@ async def check_honeypot(ip: str) -> Tuple[str, str]:
                 types.append("Suspicious")
             label = ", ".join(types) if types else "Listed"
             return "Project Honey Pot", f"BLACKLISTED ({label})"
-    except dns.resolver.NXDOMAIN:
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return "Project Honey Pot", "CLEAN"
     except Exception:
         return "Project Honey Pot", "ERROR"
