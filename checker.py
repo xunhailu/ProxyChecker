@@ -289,7 +289,7 @@ async def probe_exit_ipv6(proxy_url: str) -> str:
 async def reverse_dns(ip: str) -> str:
     try:
         result = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(None, lambda: socket.gethostbyaddr(ip)),
+            asyncio.get_running_loop().run_in_executor(None, lambda: socket.gethostbyaddr(ip)),
             timeout=5.0,
         )
         return result[0]
@@ -622,14 +622,15 @@ async def check_scamalytics(ip: str) -> Dict:
         api_node = os.getenv("SCAMALYTICS_API_NODE", "api11")
         url = f"https://{api_node}.scamalytics.com/v3/{SCAMALYTICS_USERNAME}/?key={SCAMALYTICS_KEY}&ip={ip}"
         proc = await asyncio.create_subprocess_exec(
-            "curl", "-s", "--max-time", "12", url,
+            "curl", "-s", "-L", "--max-time", "12", url,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
         stdout, _ = await proc.communicate()
-        if not stdout:
-            return {"_error": f"no response from {api_node}"}
-        resp = _json.loads(stdout)
+        body = stdout.decode(errors="replace").strip()
+        if not body:
+            return {"_error": f"empty response from {api_node}"}
+        resp = _json.loads(body)
         sc = resp.get("scamalytics", {})
         if not sc:
             return {"_error": "empty scamalytics key in response"}
@@ -715,11 +716,11 @@ async def dns_blacklist_check(ip: str, name: str, zone: str) -> Tuple[str, str]:
     try:
         query = f"{reverse_ip(ip)}.{zone}"
         await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
+            asyncio.get_running_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
             timeout=8.0,
         )
         return name, "BLACKLISTED"
-    except dns.resolver.NXDOMAIN:
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return name, "CLEAN"
     except Exception:
         return name, "ERROR"
@@ -731,7 +732,7 @@ async def check_honeypot(ip: str) -> Tuple[str, str]:
     try:
         query = f"{HONEYPOT_KEY}.{reverse_ip(ip)}.dnsbl.httpbl.org"
         result = await asyncio.wait_for(
-            asyncio.get_event_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
+            asyncio.get_running_loop().run_in_executor(None, lambda: dns.resolver.resolve(query, "A")),
             timeout=8.0,
         )
         parts = str(result[0]).split(".")
