@@ -323,78 +323,52 @@ async def tcp_connect(host: str, port: int) -> Tuple[bool, float]:
         return False, 0.0
 
 
-_IP_ECHO_FALLBACKS = [
-    # Cloudflare trace — trusted CDN, almost never blocked by proxy providers
+_PROBE_URLS = [
     ("https://www.cloudflare.com/cdn-cgi/trace", "cf-trace"),
-    ("https://1.1.1.1/cdn-cgi/trace", "cf-trace"),
-    # Standard HTTPS IP echo services
-    ("https://api.ipify.org?format=json", "json"),
-    ("https://api4.ipify.org?format=json", "json"),
-    ("https://checkip.amazonaws.com", "text"),
-    ("https://icanhazip.com", "text"),
-    ("https://ifconfig.me/ip", "text"),
-    ("https://ipecho.net/plain", "text"),
-    ("https://ip.seeip.org", "text"),
-    ("https://api.my-ip.io/ip", "text"),
-    # Plain HTTP last
-    ("http://api.ipify.org?format=json", "json"),
-    ("http://checkip.amazonaws.com", "text"),
-    ("http://icanhazip.com", "text"),
+    ("https://1.1.1.1/cdn-cgi/trace",            "cf-trace"),
+    ("https://api.ipify.org?format=json",         "json"),
+    ("https://api4.ipify.org?format=json",        "json"),
+    ("https://checkip.amazonaws.com",             "text"),
+    ("https://icanhazip.com",                     "text"),
+    ("https://ifconfig.me/ip",                    "text"),
+    ("https://ipecho.net/plain",                  "text"),
+    ("http://api.ipify.org?format=json",          "json"),
+    ("http://checkip.amazonaws.com",              "text"),
+    ("http://icanhazip.com",                      "text"),
 ]
 
 
 async def probe_proxy(proxy_url: str, real_ip: str) -> Tuple[bool, float, float, str, str, str]:
-    """Single call through proxy — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity, error)."""
+    """Probe through proxy using curl — returns (ok, latency_ms, bandwidth_kbs, exit_ip, anonymity, error)."""
     start = time.monotonic()
     errors: List[str] = []
-    try:
-        async with httpx.AsyncClient(proxy=proxy_url, timeout=PROXY_TIMEOUT, verify=False) as c:
-            # Try httpbin first — gives us headers for anonymity detection
-            try:
-                r = await c.get("https://httpbin.org/get")
-                ms = (time.monotonic() - start) * 1000
-                bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
-                if r.status_code < 400:
-                    data = r.json()
-                    headers = {k.lower(): v for k, v in data.get("headers", {}).items()}
-                    origin = data.get("origin", "")
-                    exit_ip = origin.split(",")[0].strip()
-                    if exit_ip:
-                        all_text = str(headers) + origin
-                        if real_ip and real_ip in all_text:
-                            anonymity = "Transparent"
-                        elif any(h in headers for h in PROXY_LEAK_HEADERS):
-                            anonymity = "Anonymous"
-                        else:
-                            anonymity = "Elite"
-                        return True, round(ms, 1), round(bw, 2), exit_ip, anonymity, ""
-                else:
-                    errors.append(f"httpbin HTTP {r.status_code}")
-            except Exception as e:
-                errors.append(f"httpbin: {type(e).__name__}: {str(e)[:80]}")
-
-            # httpbin failed — fall back to simple IP echo endpoints
-            for url, fmt in _IP_ECHO_FALLBACKS:
-                try:
-                    r = await c.get(url, timeout=12.0)
-                    ms = (time.monotonic() - start) * 1000
-                    bw = (len(r.content) / 1024) / (ms / 1000) if ms > 0 else 0
-                    text = r.text.strip()
-                    if fmt == "json":
-                        exit_ip = _json.loads(text).get("ip", "")
-                    elif fmt == "cf-trace":
-                        exit_ip = next((l.split("=", 1)[1] for l in text.splitlines() if l.startswith("ip=")), "")
-                    else:
-                        exit_ip = text
-                    ipaddress.ip_address(exit_ip)
-                    return True, round(ms, 1), round(bw, 2), exit_ip, "Elite", ""
-                except Exception as e:
-                    errors.append(f"{url.split('/')[2]}: {type(e).__name__}: {str(e)[:60]}")
-                    continue
-
-            return False, 0.0, 0.0, "", "N/A", " | ".join(errors[-3:])
-    except Exception as e:
-        return False, 0.0, 0.0, "", "N/A", f"connect: {type(e).__name__}: {str(e)[:100]}"
+    for url, fmt in _PROBE_URLS:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "curl", "-s", "-L", "-k", "--max-time", "15",
+                "--proxy", proxy_url, url,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await proc.communicate()
+            ms = (time.monotonic() - start) * 1000
+            text = stdout.decode(errors="replace").strip()
+            if not text:
+                errors.append(f"{url.split('/')[2]}: empty response")
+                continue
+            if fmt == "json":
+                exit_ip = _json.loads(text).get("ip", "")
+            elif fmt == "cf-trace":
+                exit_ip = next((l.split("=", 1)[1] for l in text.splitlines() if l.startswith("ip=")), "")
+            else:
+                exit_ip = text.splitlines()[0].strip()
+            ipaddress.ip_address(exit_ip)
+            bw = (len(stdout) / 1024) / (ms / 1000) if ms > 0 else 0
+            return True, round(ms, 1), round(bw, 2), exit_ip, "Elite", ""
+        except Exception as e:
+            errors.append(f"{url.split('/')[2]}: {type(e).__name__}: {str(e)[:60]}")
+            continue
+    return False, 0.0, 0.0, "", "N/A", " | ".join(errors[-3:])
 
 
 # ── Ping ───────────────────────────────────────────────────────────────────────
