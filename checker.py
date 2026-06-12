@@ -572,6 +572,8 @@ async def check_ipqs(ip: str, client: httpx.AsyncClient) -> Dict:
             params={"strictness": 1, "allow_public_access_points": "true"},
         )
         d = r.json()
+        if not d.get("success", True):
+            return {"_error": d.get("message", "API error")}
         return {
             "fraud_score": d.get("fraud_score", 0),
             "is_proxy": d.get("proxy", False),
@@ -968,7 +970,10 @@ def display_result(p: ProxyResult):
             R.append(kv("Attacks", ", ".join(f"{k}:{v}" for k, v in ah.items())))
 
     iq = p.ipqs
-    if iq:
+    if iq and iq.get("_error"):
+        R.append(sec("IPQUALITYSCORE"))
+        R.append(kv("Status", f"[red]{iq['_error']}[/red]"))
+    elif iq:
         fs = int(iq.get("fraud_score", 0))
         fc = "green" if fs < 40 else "yellow" if fs < 70 else "red"
         R.append(sec("IPQUALITYSCORE"))
@@ -1196,8 +1201,10 @@ async def process(proxy_info: Dict, real_ip: str, vt_limiter: asyncio.Semaphore)
 
     if p.abuseipdb:
         blacklists["AbuseIPDB"] = "BLACKLISTED" if p.abuseipdb.get("blacklisted") else "CLEAN"
-    if p.ipqs:
+    if p.ipqs and not p.ipqs.get("_error"):
         blacklists["IPQS"] = "BLACKLISTED" if int(p.ipqs.get("fraud_score", 0)) > 75 else "CLEAN"
+    elif p.ipqs and p.ipqs.get("_error"):
+        blacklists["IPQS"] = f"ERROR ({p.ipqs['_error'][:40]})"
     if p.scamalytics.get("_error"):
         blacklists["Scamalytics"] = f"ERROR ({p.scamalytics['_error']})"
     elif p.scamalytics.get("_skip"):
